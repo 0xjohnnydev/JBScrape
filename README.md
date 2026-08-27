@@ -30,7 +30,7 @@ to the 16.x/17.x range.
 
 ```bash
 # Clone the repo and enter the directory
-git clone https://github.com/zeroxjf/JBScrape.git
+git clone https://github.com/0xjohnnydev/JBScrape.git
 cd JBScrape
 
 # Create and activate virtual environment (recommended)
