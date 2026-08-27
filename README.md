@@ -56,18 +56,6 @@ python JBScrape.py --no-headless      # Show the browser window
 python JBScrape.py --note             # Create a note in the macOS Notes app
 ```
 
-## How It Works
-
-1. **eBay**: Searches for listings mentioning specific iOS versions in titles
-2. **Swappa**: Visits individual listings and checks seller descriptions only (not buyer Q&A comments)
-3. **OCR** (default on, `--no-ocr` to disable): For listings where the iOS
-   version isn't in the text, downloads the gallery photos and runs OCR to read
-   the version off a Settings > About screenshot. Results are tagged `[OCR]`.
-4. **Legacy mode** (`--legacy`): iPhone 11 series and older are accepted on any
-   iOS up to 26.0.1; iPhone 12 and newer remain limited to the 16.x/17.x range.
-5. **Validation**: Filters out impossible combinations (e.g., old devices claiming new iOS)
-6. **Output**: Groups results by device model, sorted by price
-
 ## License
 
 MIT License - see [LICENSE](LICENSE)
