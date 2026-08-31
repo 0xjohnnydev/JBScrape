@@ -9,16 +9,22 @@ OCR of listing photos is ON by default (disable with --no-ocr)
 Usage:
     python JBScrape.py                           # Interactive mode (eBay ~10 min, default)
     python JBScrape.py --legacy                  # + iPhone 11 & older up to iOS 26.0.1
+    python JBScrape.py --a12-a13                 # + iPhone XS/XR and iPhone 11 series up to iOS 26.0.1
     python JBScrape.py --sites swappa            # Swappa only (slow ~20 min)
     python JBScrape.py --sites ebay swappa       # Both sites (slow ~30 min)
     python JBScrape.py --no-ocr                  # Disable photo OCR
+    python JBScrape.py --no-headless             # Show browser
+    python JBScrape.py --note                    # Create Notes app entry
 """
 
 from selenium import webdriver
 from selenium.webdriver.common.by import By
-from selenium.webdriver.chrome.options import Options
-from selenium.webdriver.chrome.service import Service
+from selenium.webdriver.chrome.options import Options as ChromeOptions
+from selenium.webdriver.chrome.service import Service as ChromeService
+from selenium.webdriver.firefox.options import Options as FirefoxOptions
+from selenium.webdriver.firefox.service import Service as FirefoxService
 from webdriver_manager.chrome import ChromeDriverManager
+from webdriver_manager.firefox import GeckoDriverManager
 import json
 import time
 import re
@@ -44,9 +50,10 @@ class JBScraper:
     """Unified scraper for finding iPhones with specific iOS versions"""
 
     def __init__(self, delay=1.5, headless=True, ocr=True, ocr_max_images=6,
-                 legacy=False):
+                  legacy=False, a12_a13=False, browser='chrome'):
         self.delay = delay
         self.headless = headless
+        self.browser = browser
         self.driver = None
         self.all_listings = []
         # OCR is on by default; disable with --no-ocr
@@ -54,6 +61,8 @@ class JBScraper:
         self.ocr_max_images = ocr_max_images
         # Legacy mode: iPhone 11 series and older, up to iOS 26.0.1
         self.legacy = legacy
+        # A12/A13 mode: iPhone XS/XR and later, up to iOS 26.0.1 (for checkm8 compatibility)
+        self.a12_a13 = a12_a13
         if ocr and not _OCR_OK:
             print("WARNING: OCR is enabled but Pillow/pytesseract are not installed. "
                   "Install with: pip install pillow pytesseract  (and: brew install tesseract). "
@@ -69,30 +78,33 @@ class JBScraper:
         except Exception:
             return False
 
-    def _init_browser(self):
-        """Initialize browser on demand"""
-        if self.driver:
-            return
-
-        chrome_options = Options()
+    def _init_chrome(self):
+        """Initialize Chrome browser on demand"""
+        chrome_options = ChromeOptions()
         if self.headless:
             chrome_options.add_argument('--headless=new')
         chrome_options.add_argument('--no-sandbox')
         chrome_options.add_argument('--disable-dev-shm-usage')
         chrome_options.add_argument('--window-size=1920,1080')
-        chrome_options.add_argument('user-agent=Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36')
+        # Use generic user agent for better cross-platform compatibility
+        chrome_options.add_argument('user-agent=Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36')
 
-        print("Initializing browser...")
+        print("Initializing Chrome browser...")
 
         # Try multiple driver sources in order of preference
         driver_paths = []
 
-        # 1. System chromedriver (Homebrew on macOS)
+        # 1. Check for system chromedriver in common Linux locations
+        for path in ['/usr/bin/chromedriver', '/usr/local/bin/chromedriver']:
+            if os.path.exists(path):
+                driver_paths.append(path)
+
+        # 2. Check for Homebrew chromedriver (macOS)
         for path in ['/opt/homebrew/bin/chromedriver', '/usr/local/bin/chromedriver']:
             if os.path.exists(path):
                 driver_paths.append(path)
 
-        # 2. webdriver-manager
+        # 3. webdriver-manager
         try:
             driver_paths.append(ChromeDriverManager().install())
         except Exception:
@@ -101,7 +113,7 @@ class JBScraper:
         last_error = None
         for driver_path in driver_paths:
             try:
-                service = Service(driver_path)
+                service = ChromeService(driver_path)
                 self.driver = webdriver.Chrome(service=service, options=chrome_options)
                 return  # Success
             except Exception as e:
@@ -110,7 +122,7 @@ class JBScraper:
                 if 'Status code was: -9' in str(e) or 'unexpectedly exited' in str(e):
                     if self._fix_chromedriver_macos(driver_path):
                         try:
-                            service = Service(driver_path)
+                            service = ChromeService(driver_path)
                             self.driver = webdriver.Chrome(service=service, options=chrome_options)
                             return  # Success after fix
                         except Exception as retry_error:
@@ -119,8 +131,60 @@ class JBScraper:
         # All attempts failed
         raise RuntimeError(
             f"Failed to start chromedriver. Last error: {last_error}\n\n"
-            "On macOS, try: brew install --cask chromedriver && xattr -cr /opt/homebrew/bin/chromedriver"
+            "On macOS, try: brew install --cask chromedriver && xattr -cr /opt/homebrew/bin/chromedriver\n"
+            "On Linux, ensure chromedriver is installed and in PATH."
         )
+
+    def _init_firefox(self):
+        """Initialize Firefox browser on demand"""
+        firefox_options = FirefoxOptions()
+        if self.headless:
+            firefox_options.add_argument('--headless')
+        firefox_options.add_argument('--width=1920')
+        firefox_options.add_argument('--height=1080')
+        # Use a Firefox user agent so eBay/Swappa serve us the normal pages
+        firefox_options.set_preference("general.useragent.override", "Mozilla/5.0 (X11; Linux x86_64; rv:109.0) Gecko/20100101 Firefox/115.0")
+
+        print("Initializing Firefox browser...")
+
+        # Try multiple driver sources in order of preference
+        driver_paths = []
+
+        # 1. Check for system geckodriver in common Linux locations
+        for path in ['/usr/bin/geckodriver', '/usr/local/bin/geckodriver']:
+            if os.path.exists(path):
+                driver_paths.append(path)
+
+        # 2. webdriver-manager
+        try:
+            driver_paths.append(GeckoDriverManager().install())
+        except Exception:
+            pass
+
+        last_error = None
+        for driver_path in driver_paths:
+            try:
+                service = FirefoxService(driver_path)
+                self.driver = webdriver.Firefox(service=service, options=firefox_options)
+                return  # Success
+            except Exception as e:
+                last_error = e
+
+        # All attempts failed
+        raise RuntimeError(
+            f"Failed to start geckodriver. Last error: {last_error}\n\n"
+            "On Linux, install geckodriver: apt install firefox-geckodriver (or put it in PATH)."
+        )
+
+    def _init_browser(self):
+        """Initialize browser on demand"""
+        if self.driver:
+            return
+
+        if self.browser == 'firefox':
+            self._init_firefox()
+        else:
+            self._init_chrome()
 
     def close(self):
         """Close browser"""
@@ -291,13 +355,30 @@ class JBScraper:
         name, order = self.get_device_info(text)
         return name != 'Other iPhone' and order >= self.LEGACY_MIN_DEVICE_ORDER
 
+    def is_a12_a13_device(self, text):
+        """
+        True if the listing is an iPhone XS/XR or iPhone 11 series
+        (A12/A13 chips). Used by --a12-a13 mode.
+        """
+        name, order = self.get_device_info(text)
+        # Orders for A12/A13 devices: 
+        # iPhone 11 Pro Max (17), iPhone 11 Pro (18), iPhone 11 (19),
+        # iPhone XS Max (20), iPhone XS (21), iPhone XR (22)
+        a12_a13_orders = {17, 18, 19, 20, 21, 22}
+        return name != 'Other iPhone' and order in a12_a13_orders
+
     def target_majors(self, base_majors):
         """
         Major versions to search/match. In legacy mode we also look for
         iOS 18 and iOS 26 (17.x already covers 17.4-17.7.x via matching).
+        In a12_a13 mode we also look for iOS 18 and iOS 26.
         """
         majors = [int(m) for m in base_majors]
         if self.legacy:
+            for extra in (18, 26):
+                if extra not in majors:
+                    majors.append(extra)
+        if self.a12_a13:
             for extra in (18, 26):
                 if extra not in majors:
                     majors.append(extra)
@@ -310,6 +391,8 @@ class JBScraper:
         - Default: the 16.x / 17.x jailbreakable whitelist (any compatible device).
         - --legacy: additionally, iPhone 11 series and older running anything up
           to iOS 26.0.1 (checkm8/older-hardware style coverage).
+        - --a12-a13: additionally, iPhone XS/XR and iPhone 11 series (A12/A13) running
+          iOS 18.0 up to 26.0.1.
         """
         if not ios_version:
             return False
@@ -319,6 +402,8 @@ class JBScraper:
             vt = self._ver_tuple(ios_version)
             if (12, 0, 0) <= vt <= self.LEGACY_MAX_IOS:
                 return True
+        if self.a12_a13 and self.is_a12_a13_device(text):
+            return True
         return False
 
     # ==================== Image OCR ====================
@@ -360,7 +445,7 @@ class JBScraper:
         """Download raw image bytes with a browser-like UA."""
         try:
             req = urllib.request.Request(
-                url, headers={'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)'})
+                url, headers={'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64)'})
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 return resp.read()
         except Exception:
@@ -415,7 +500,7 @@ class JBScraper:
         return urls
 
     def _ocr_listing_ios(self, listing_url, major_versions, listing_text='',
-                         navigate=True):
+                          navigate=True):
         """
         Try to deduce an accepted iOS version from a listing's photos.
 
@@ -462,7 +547,9 @@ class JBScraper:
             print(f"{'='*60}")
             print(f"Target iOS majors: {', '.join(str(v) for v in search_majors)}"
                   + (" (legacy: iPhone 11 series & older up to iOS 26.0.1)"
-                     if self.legacy else ""))
+                     if self.legacy else "")
+                  + (" (a12-a13: iPhone XS/XR and iPhone 11 series up to iOS 26.0.1)"
+                     if self.a12_a13 else ""))
             print(f"Total queries to run: {len(queries)}")
 
         for i, query in enumerate(queries, 1):
@@ -928,17 +1015,18 @@ class JBScraper:
         print(f"Saved {len(listings)} listings to {filename}")
 
     def create_notes_entry(self, listings, title="JBScrape Results"):
-        """Create a note in macOS Notes app"""
+        """Create a note file (cross-platform alternative to macOS Notes)"""
         processed = self.process_results(listings)
         grouped = self.group_by_device(processed)
 
-        # Build HTML content
+        # Build plain text content
         lines = []
-        lines.append(f"<p><b>{len(listings)} listings</b> | {datetime.now().strftime('%b %d, %Y %H:%M')}</p>")
-        lines.append("<hr>")
+        lines.append(f"{len(listings)} listings | {datetime.now().strftime('%b %d, %Y %H:%M')}")
+        lines.append("=" * 60)
 
         for device, items in grouped.items():
-            lines.append(f"<h2>{device} ({len(items)})</h2>")
+            lines.append(f"{device} ({len(items)})")
+            lines.append("-" * 40)
             for item in items:
                 price = item.get('price', 'N/A')
                 ios = item.get('ios_version', '?')
@@ -953,24 +1041,26 @@ class JBScraper:
                 else:
                     url = item.get('url', '')
 
-                lines.append(f"<p><b>{price}</b> - {storage} - {ios}{jb}{ocr} - <a href=\"{url}\">{source}</a></p>")
-            lines.append("<br><br>")  # Add spacing between device sections
+                lines.append(f"{price:12} | {storage:6} | {ios:12} | {source}{jb}{ocr} | {url}")
+            lines.append("")  # Add spacing between device sections
 
-        lines.append("<hr>")
-        lines.append("<p><i>JB = Jailbroken | Generated by JBScrape</i></p>")
+        lines.append("=" * 60)
+        lines.append("JB = Jailbroken | Generated by JBScrape")
 
         note_body = "\n".join(lines)
-        note_body = note_body.replace('\\', '\\\\').replace('"', '\\"')
-
-        script = f'''
-tell application "Notes"
-    tell account "iCloud"
-        make new note at folder "Notes" with properties {{name:"{title}", body:"{note_body}"}}
-    end tell
-end tell
-'''
-        subprocess.run(['osascript', '-e', script])
-        print(f"Created note: {title}")
+        
+        # Create notes directory if it doesn't exist
+        notes_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "notes")
+        os.makedirs(notes_dir, exist_ok=True)
+        
+        # Save note to file
+        safe_title = "".join(c for c in title if c.isalnum() or c in (' ', '-', '_')).rstrip()
+        note_file = os.path.join(notes_dir, f"{safe_title}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.txt")
+        
+        with open(note_file, 'w') as f:
+            f.write(note_body)
+            
+        print(f"Created note file: {note_file}")
 
     def display_results(self, listings, limit=30):
         """Display results in terminal"""
@@ -1009,6 +1099,7 @@ def interactive_mode():
     print("  iOS 16.0 - 16.7.2")
     print("  iOS 17.0 - 17.3.1")
     print("  (+ legacy option: iPhone 11 & older up to iOS 26.0.1)")
+    print("  (+ a12-a13 option: iPhone XS/XR and iPhone 11 series up to iOS 26.0.1)")
 
     # Fixed to jailbreakable versions only
     major_versions = [16, 17]
@@ -1047,6 +1138,11 @@ def interactive_mode():
     print("  (y/N): ", end="")
     use_legacy = input().strip().lower() == 'y'
 
+    # A12/A13 devices (iPhone XS/XR and iPhone 11 series, up to iOS 26.0.1)?
+    print("\nAlso include A12/A13 devices (iPhone XS/XR and iPhone 11 series) up to iOS 26.0.1?")
+    print("  (y/N): ", end="")
+    use_a12_a13 = input().strip().lower() == 'y'
+
     # OCR? (on by default)
     if _OCR_OK:
         print("\nOCR listing photos to read iOS version? (slower) (Y/n): ", end="")
@@ -1059,11 +1155,16 @@ def interactive_mode():
     print("\nShow browser window? (y/N): ", end="")
     show_browser = input().strip().lower() == 'y'
 
+    # Browser choice?
+    print("\nWhich browser to use? (1=Chrome (default), 2=Firefox): ", end="")
+    browser_input = input().strip() or "1"
+    browser = 'firefox' if browser_input == "2" else 'chrome'
+
     # Create note?
     print("Create note in Notes app? (Y/n): ", end="")
     create_note = input().strip().lower() != 'n'
 
-    return major_versions, sites, show_browser, create_note, use_ocr, use_legacy
+    return major_versions, sites, show_browser, create_note, use_ocr, use_legacy, use_a12_a13, browser
 
 
 def main():
@@ -1074,40 +1175,47 @@ def main():
 Examples:
   python JBScrape.py                    # Search eBay, OCR on (~10 min, default)
   python JBScrape.py --legacy           # Also iPhone 11 & older up to iOS 26.0.1
+  python JBScrape.py --a12-a13          # Also iPhone XS/XR and iPhone 11 series up to iOS 26.0.1
   python JBScrape.py --sites swappa     # Swappa only (slow ~20 min)
   python JBScrape.py --sites ebay swappa  # Both sites (slow ~30 min)
   python JBScrape.py --no-ocr           # Skip photo OCR (title/description only)
   python JBScrape.py --no-headless      # Show browser
-  python JBScrape.py --note             # Create Notes app entry
+  python JBScrape.py --browser firefox  # Use Firefox instead of Chrome
+  python JBScrape.py --note             # Create note file
         """
     )
 
     parser.add_argument('--sites', nargs='+', choices=['ebay', 'swappa'],
-                        default=['ebay'],
-                        help='Sites to search (default: ebay). Note: swappa is slow (~20 min)')
+                         default=['ebay'],
+                         help='Sites to search (default: ebay). Note: swappa is slow (~20 min)')
     parser.add_argument('--pages', type=int, default=2,
-                        help='Pages to search per eBay query (default: 2)')
+                         help='Pages to search per eBay query (default: 2)')
     parser.add_argument('--delay', type=float, default=1.5,
-                        help='Delay between requests (default: 1.5)')
+                         help='Delay between requests (default: 1.5)')
     parser.add_argument('--legacy', action='store_true',
-                        help='Also match iPhone 11 series and older running any iOS '
-                             'up to 26.0.1 (checkm8/older-hardware coverage). '
-                             'iPhone 12 and newer stay limited to the 16.x/17.x range.')
+                         help='Also match iPhone 11 series and older running any iOS '
+                              'up to 26.0.1 (checkm8/older-hardware coverage). '
+                              'iPhone 12 and newer stay limited to the 16.x/17.x range.')
+    parser.add_argument('--a12-a13', action='store_true',
+                         help='Also match iPhone XS/XR and iPhone 11 series (A12/A13 chips) '
+                              'running iOS 18.0 up to 26.0.1.')
     parser.add_argument('--no-ocr', action='store_true',
-                        help='Disable photo OCR. OCR is ON by default: listing photos '
-                             'are downloaded and the iOS version is read off '
-                             'Settings > About screenshots when it is not in the text. '
-                             'Requires: pip install pillow pytesseract; brew install tesseract')
+                         help='Disable photo OCR. OCR is ON by default: listing photos '
+                              'are downloaded and the iOS version is read off '
+                              'Settings > About screenshots when it is not in the text. '
+                              'Requires: pip install pillow pytesseract; brew install tesseract')
     parser.add_argument('--ocr-images', type=int, default=6,
-                        help='Max images to OCR per listing (default: 6)')
+                         help='Max images to OCR per listing (default: 6)')
     parser.add_argument('--no-headless', action='store_true',
-                        help='Show browser window')
+                         help='Show browser window')
+    parser.add_argument('--browser', choices=['chrome', 'firefox'], default='chrome',
+                         help='Browser to use (default: chrome)')
     parser.add_argument('--note', action='store_true',
-                        help='Create note in macOS Notes app')
+                         help='Create note in Notes app')
     parser.add_argument('--output', '-o', type=str,
-                        help='Output JSON filename')
+                         help='Output JSON filename')
     parser.add_argument('--interactive', '-i', action='store_true',
-                        help='Run in interactive mode')
+                         help='Run in interactive mode')
 
     args = parser.parse_args()
 
@@ -1116,11 +1224,12 @@ Examples:
 
     # Interactive mode is default unless specific args are passed
     has_args = (args.sites != ['ebay'] or args.no_headless or args.note
-                or args.output or args.no_ocr or args.legacy)
+                or args.output or args.no_ocr or args.legacy or args.a12_a13
+                or args.browser != 'chrome')
 
     if args.interactive or not has_args:
         (major_versions, sites, show_browser,
-         create_note, use_ocr, use_legacy) = interactive_mode()
+         create_note, use_ocr, use_legacy, use_a12_a13, browser) = interactive_mode()
         headless = not show_browser
     else:
         sites = args.sites
@@ -1128,11 +1237,14 @@ Examples:
         create_note = args.note
         use_ocr = not args.no_ocr
         use_legacy = args.legacy
+        use_a12_a13 = args.a12_a13
+        browser = args.browser
 
     # Create scraper
     scraper = JBScraper(delay=args.delay, headless=headless,
                         ocr=use_ocr, ocr_max_images=args.ocr_images,
-                        legacy=use_legacy)
+                        legacy=use_legacy, a12_a13=use_a12_a13,
+                        browser=browser)
 
     all_listings = []
 
