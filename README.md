@@ -15,16 +15,23 @@ to the 16.x/17.x range.
   (disable with `--no-ocr`). Results found this way are tagged `[OCR]`.
 - `--legacy` mode: extends the version ceiling to iOS 26.0.1 for iPhone 11
   series and older devices only
+- `--a12-a13` mode: extends the version ceiling to iOS 26.0.1 for iPhone XS/XR
+  and iPhone 11 series (A12/A13 chips) devices only
 - Filters out impossible device/iOS combinations (e.g., iPhone 4 claiming iOS 16)
 - Only checks seller descriptions on Swappa (ignores buyer comments asking about iOS)
 - Organizes results by device model and price
-- Exports to JSON and optionally creates a note in macOS Notes app
+- Exports to JSON and optionally creates a note file (cross-platform)
 
 ## Requirements
 
 - Python 3.8+
-- Google Chrome browser
-- [Tesseract](https://github.com/tesseract-ocr/tesseract) for OCR (on by default) — `brew install tesseract`
+- Google Chrome **or** Mozilla Firefox
+- [Tesseract](https://github.com/tesseract-ocr/tesseract) for OCR (on by default)
+  - macOS: `brew install tesseract`
+  - Linux: `apt install tesseract-ocr` or `yum install tesseract`
+- Browser driver (auto-downloaded on first run via webdriver-manager):
+  - Chrome: `chromedriver`
+  - Firefox: `geckodriver`
 
 ## Installation
 
@@ -41,7 +48,9 @@ source venv/bin/activate  # On Windows: venv\Scripts\activate
 pip install -r requirements.txt
 
 # OCR is on by default, so also install the tesseract engine:
-brew install tesseract   # macOS (Linux: apt install tesseract-ocr)
+# macOS: brew install tesseract
+# Linux (Ubuntu/Debian): apt install tesseract-ocr
+# Linux (Fedora/CentOS): yum install tesseract
 ```
 
 ## Usage
@@ -49,11 +58,13 @@ brew install tesseract   # macOS (Linux: apt install tesseract-ocr)
 ```bash
 python JBScrape.py                    # Search eBay, OCR on (~10 min, default)
 python JBScrape.py --legacy           # + iPhone 11 & older up to iOS 26.0.1
+python JBScrape.py --a12-a13          # + iPhone XS/XR and iPhone 11 series up to iOS 26.0.1
 python JBScrape.py --no-ocr           # Skip photo OCR (title/description only)
 python JBScrape.py --sites swappa     # Swappa only (slow ~20 min)
 python JBScrape.py --sites ebay swappa  # Both sites (slow ~30 min)
 python JBScrape.py --no-headless      # Show the browser window
-python JBScrape.py --note             # Create a note in the macOS Notes app
+python JBScrape.py --browser firefox  # Use Firefox instead of Chrome
+python JBScrape.py --note             # Create a note file (cross-platform)
 ```
 
 ## License
